@@ -198,12 +198,7 @@ def analyze(root, overrides=None, package=False, verbose=True):
     safe(extra)
     if extra.exists() and not extra.is_dir():
         raise ValueError(f"Expected a directory: {extra}")
-    index, extra_index = {}, {}
-    if package and extra.is_dir():
-        for path in files(extra):
-            name = path.relative_to(extra).as_posix()
-            reserve(extra_index, name)
-            plan.extras[name] = path
+    index = {}
     for path in files(root, skip_extras=True):
         name = path.relative_to(root).as_posix()
         reserve(index, name)
@@ -211,11 +206,8 @@ def analyze(root, overrides=None, package=False, verbose=True):
         if name == "skin.ini" and reason == "extra":
             raise ValueError("skin.ini must remain in the skin")
         if reason == "extra":
-            reserve(extra_index, name)
             if not package:
                 check_target(extra, name)
-            if name in plan.extras:
-                raise ValueError(f"Collision: {extra / name}")
             plan.extras[name] = path
             plan.moves.append((path, extra / name))
         elif reason == "unknown":

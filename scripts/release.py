@@ -92,8 +92,8 @@ def valid(path, members):
 
 
 def pack(path, members):
-    if not members or (path.suffix == ".osk" and (
-            "skin.ini" not in members or any(n.casefold().startswith("extras/") for n in members))):
+    if (path.suffix != ".osk" or
+            "skin.ini" not in members or any(n.casefold().startswith("extras/") for n in members)):
         raise ValueError(f"Incomplete input for {path.name}")
     if valid(path, members):
         print(f"Reused {path.name}")
@@ -125,11 +125,8 @@ def label(name):
 def notes(tag, groups, links):
     url = f"https://github.com/{os.environ['GITHUB_REPOSITORY']}/releases/download/{tag}"
     lines = ["## Downloads", ""]
-    for name, files in sorted(links.items()):
-        row = f"- [{label(name)}]({url}/{files[0]})"
-        if len(files) > 1:
-            row += f" · [extras]({url}/{files[1]})"
-        lines.append(row)
+    for name, filename in sorted(links.items()):
+        lines.append(f"- [{label(name)}]({url}/{filename})")
     lines += ["", "## Changes", ""]
     for title, names in groups.items():
         lines.append(f"- **{title} ({len(names)})** " + (", ".join(map(label, sorted(names))) or "—"))
@@ -137,8 +134,8 @@ def notes(tag, groups, links):
 
 
 def publish(tag, head, body, paths):
-    if not paths or not any(p.suffix == ".osk" for p in paths):
-        raise ValueError("No skins to publish")
+    if not paths or not all(p.suffix == ".osk" for p in paths):
+        raise ValueError("Only .osk assets can be published")
     note_file = paths[0].parent / "notes.md"
     note_file.write_text(body, encoding="utf-8")
     run("gh", "release", "create", tag, "--draft", "--target", head,
@@ -181,8 +178,6 @@ def main():
                               ref, head, "--", "skins/").split("\0"))
             release_id = run("gh", "release", "view", last, "--json", "databaseId", "--jq", ".databaseId")
             cache = assets(release_id)
-            if run("git", "rev-parse", ref + "^{commit}") == head:
-                print("Commit already published. Checking assets.")
     groups = changes(old, new)
     stamp = datetime.now(timezone.utc).strftime("%Y%m%d")
     tag = f"skins-{stamp}-{os.environ['GITHUB_RUN_NUMBER']}-{os.environ['GITHUB_RUN_ATTEMPT']}"
@@ -190,21 +185,21 @@ def main():
         paths, links, rebuilt = [], {}, False
         for plan in plans:
             name = plan.root.name
-            links[name] = []
-            for suffix, members in [(".osk", plan.main), ("-extras.zip", plan.extras)]:
-                if not members:
-                    continue
-                path = Path(work) / (slug(name) + suffix)
-                if path in paths:
-                    raise ValueError(f"Asset name collision: {path.name}")
-                dirty = any(p.relative_to(REPO).as_posix() in changed for p in members.values())
-                if name in old and not dirty and path.name in cache:
-                    download(cache[path.name], path)
-                rebuilt |= pack(path, members)
-                paths.append(path)
-                links[name].append(path.name)
-        if not rebuilt and last and run("git", "rev-parse", ref + "^{commit}") == head:
-            print("Already published and verified.")
+            path = Path(work) / (slug(name) + ".osk")
+            if path in paths:
+                raise ValueError(f"Asset name collision: {path.name}")
+            dirty = any(p.relative_to(REPO).as_posix() in changed for p in plan.main.values())
+            if name in old and not dirty and path.name in cache:
+                download(cache[path.name], path)
+            if pack(path, plan.main):
+                rebuilt = True
+            elif name in groups["Modified"]:
+                groups["Modified"].remove(name)
+                groups["Unchanged"].add(name)
+            paths.append(path)
+            links[name] = path.name
+        if not rebuilt and not groups["Removed"]:
+            print("No changes to published skins.")
             return
         publish(tag, head, notes(tag, groups, links), paths)
 

@@ -88,22 +88,22 @@ StageBottom: bar
         for name in names + ["extras/misc.xyz", ".DS_Store", "Thumbs.db", "desktop.ini"]:
             self.put(name)
         before = self.plan(package=True)
-        self.assertEqual(set(before.extras), {*names, "misc.xyz"})
+        self.assertEqual(set(before.extras), set(names))
         self.assertEqual(list(before.main), ["skin.ini"])
         self.assertTrue((self.skin / names[0]).exists())
         org.apply(self.plan())
         self.assertEqual(self.plan().moves, [])
         self.assertFalse(self.plan().extras)
-        self.assertEqual(set(before.extras), set(self.plan(package=True).extras))
+        self.assertFalse(self.plan(package=True).extras)
         for name in names:
             self.assertEqual((self.skin / "extras" / name).read_bytes(), b"data")
 
     def test_collision(self):
         source = self.put("sub/art.psd")
         dest = self.put("extras/sub/ART.psd", "original")
-        for package in (True, False):
-            with self.assertRaises(ValueError):
-                self.plan(package=package)
+        with self.assertRaises(ValueError):
+            self.plan()
+        self.assertNotIn("sub/art.psd", self.plan(package=True).main)
         self.assertTrue(source.exists())
         self.assertEqual(dest.read_text(), "original")
         self.assertNotEqual(rel.slug("A B"), rel.slug("A+B"))
@@ -148,21 +148,19 @@ StageBottom: bar
             rel.main()
         publish.assert_not_called()
 
-    def test_removed_extras_and_main_only_edits(self):
-        cursor = self.put("cursor.png")
-        note = self.put("extras/info.txt")
+    def test_only_osk(self):
+        self.put("extras/info.txt")
+        self.put("preview.png")
         main, extra = self.repo / "test.osk", self.repo / "test-extras.zip"
         plan = self.plan(package=True)
         rel.pack(main, plan.main)
-        rel.pack(extra, plan.extras)
-        cursor.write_bytes(b"edited")
-        self.assertTrue(rel.pack(main, plan.main))
-        self.assertFalse(rel.pack(extra, plan.extras))
-        with zipfile.ZipFile(extra) as archive:
-            self.assertEqual(archive.namelist(), ["info.txt"])
-        note.unlink()
-        self.assertFalse(self.plan(package=True).extras)
-        self.assertFalse(rel.pack(main, self.plan().main))
+        with zipfile.ZipFile(main) as archive:
+            self.assertEqual(archive.namelist(), ["skin.ini"])
+        with self.assertRaises(ValueError):
+            rel.pack(extra, plan.extras)
+        with patch.object(rel, "run") as run, self.assertRaises(ValueError):
+            rel.publish("tag", "head", "notes", [main, extra])
+        run.assert_not_called()
 
     def test_snapshots(self):
         def git(*args):
@@ -208,7 +206,8 @@ StageBottom: bar
               patch.object(rel, "assets", lambda _: history[-1][2]),
               patch.object(rel, "run", lambda *a: "42" if a[0] == "gh" else real_run(*a))):
             rel.main()
-            self.assertEqual(len(history[0][2]), 2)
+            self.assertEqual(list(history[0][2]), [rel.slug(self.skin.name) + ".osk"])
+            self.assertNotIn("extras", history[0][1])
             self.put("extras/info.txt", "changed")
             commit()
             self.put("extras/file.png")
@@ -216,13 +215,18 @@ StageBottom: bar
             os.environ["GITHUB_RUN_NUMBER"] = "2"
             rel.main()
             self.assertEqual(downloads, [".osk"])
+            self.assertEqual(len(history), 1)
+            self.put("cursor.png")
+            commit()
+            os.environ["GITHUB_RUN_NUMBER"] = "5"
+            rel.main()
             self.assertIn("Modified (1)", history[-1][1])
             rel.main()
             self.assertEqual(len(history), 2)
             del history[-1][2][rel.slug(self.skin.name) + ".osk"]
             os.environ["GITHUB_RUN_ATTEMPT"] = "2"
             rel.main()
-            self.assertEqual(len(history[-1][2]), 2)
+            self.assertEqual(len(history[-1][2]), 1)
             self.skin.rename(self.skin.parent / "Renamed")
             commit()
             os.environ["GITHUB_RUN_NUMBER"] = "3"
