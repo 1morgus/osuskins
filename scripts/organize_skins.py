@@ -72,6 +72,9 @@ class Elements:
         self.slider_ball = any(key(p.name) in ("sliderb.png", "sliderb@2x.png")
                                for p in ini.parent.iterdir())
         self.combo = False
+        self.preview_colour = (255, 255, 255)
+        self.overlay_above = True
+        self.cursor_centre = True
         section = ""
         for line in config.splitlines():
             line = line.split("//", 1)[0].strip()
@@ -83,8 +86,15 @@ class Elements:
             value = key(value.strip().strip('"').replace("\\", "/")).removeprefix("./")
             if not sep or not value:
                 continue
+            if section == "general" and option == "cursorcentre":
+                self.cursor_centre = value in ("1", "true")
             if section == "general" and option == "customcomboburstsounds":
                 self.combo = value in ("1", "true")
+            if section == "general" and option in ("hitcircleoverlayabovenumber", "hitcircleoverlayabovenumer"):
+                self.overlay_above = value in ("1", "true")
+            if section in ("colours", "colors") and option == "combo1":
+                if re.fullmatch(r"[0-9]{1,3}(?:\s*,\s*[0-9]{1,3}){2}", value):
+                    self.preview_colour = tuple(min(255, int(v)) for v in value.split(","))
             if section == "fonts" and option in self.fonts:
                 self.check_reference(value)
                 self.fonts[option] = value

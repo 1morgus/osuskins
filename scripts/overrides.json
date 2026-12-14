@@ -7,5 +7,24 @@
     "scorebar-bg@2xjkhjk.png": "extra",
     "scorebar-bgjkhjk.png": "extra",
     "scorebar-cologr-0.png": "extra"
+  },
+  "rafis 8k": {
+    "4K.ini": "extra",
+    "coin.png": "extra",
+    "coins-bg.png": "extra",
+    "coins-buy.png": "extra",
+    "coins-earn.ogg": "extra",
+    "coins-earn.wav": "extra",
+    "coins-recharge.ogg": "extra",
+    "coins-recharge.wav": "extra",
+    "coins-use.ogg": "extra",
+    "coins-use.wav": "extra",
+    "coins.png": "extra",
+    "cursortail.png": "extra",
+    "drum--hitwhistle.ogg": "extra",
+    "drum--hitwhistle.wav": "extra",
+    "normal-hitwistle.ogg": "extra",
+    "normal-hitwistle.wav": "extra",
+    "ranking-background-overlay.png": "extra"
   }
 }

@@ -10,6 +10,7 @@ import uuid
 import unittest
 from unittest.mock import patch
 import zipfile
+from PIL import Image
 
 BASE = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(BASE / "scripts"))
@@ -148,7 +149,7 @@ StageBottom: bar
             rel.main()
         publish.assert_not_called()
 
-    def test_only_osk(self):
+    def test_no_extras_archive(self):
         self.put("extras/info.txt")
         self.put("preview.png")
         main, extra = self.repo / "test.osk", self.repo / "test-extras.zip"
@@ -206,7 +207,13 @@ StageBottom: bar
               patch.object(rel, "assets", lambda _: history[-1][2]),
               patch.object(rel, "run", lambda *a: "42" if a[0] == "gh" else real_run(*a))):
             rel.main()
-            self.assertEqual(list(history[0][2]), [rel.slug(self.skin.name) + ".osk"])
+            stem = rel.slug(self.skin.name)
+            self.assertEqual(set(history[0][2]), {stem + ".osk", stem + ".png"})
+            with Image.open(io.BytesIO(history[0][2][stem + ".png"])) as image:
+                self.assertEqual(image.size, (500, 200))
+                image.verify()
+            url = f"https://github.com/example/skins/releases/download/{history[0][0]}/{stem}"
+            self.assertIn(f'<a href="{url}.osk"><img src="{url}.png"', history[0][1])
             self.assertNotIn("extras", history[0][1])
             self.put("extras/info.txt", "changed")
             commit()
@@ -216,7 +223,7 @@ StageBottom: bar
             rel.main()
             self.assertEqual(downloads, [".osk"])
             self.assertEqual(len(history), 1)
-            self.put("cursor.png")
+            Image.new("RGB", (20, 20), "yellow").save(self.skin / "cursor.png")
             commit()
             os.environ["GITHUB_RUN_NUMBER"] = "5"
             rel.main()
@@ -226,7 +233,7 @@ StageBottom: bar
             del history[-1][2][rel.slug(self.skin.name) + ".osk"]
             os.environ["GITHUB_RUN_ATTEMPT"] = "2"
             rel.main()
-            self.assertEqual(len(history[-1][2]), 1)
+            self.assertEqual(len(history[-1][2]), 2)
             self.skin.rename(self.skin.parent / "Renamed")
             commit()
             os.environ["GITHUB_RUN_NUMBER"] = "3"
@@ -239,13 +246,66 @@ StageBottom: bar
             self.assertFalse(downloads)
             self.assertEqual(len(history), 5)
 
+    def test_gallery_pairs(self):
+        for count in (1, 2, 3, 4):
+            links = {f'<skin "{i}">': f"{i}.osk" for i in range(count)}
+            body = rel.cards("https://example.org", links)
+            self.assertNotIn("<skin", body)
+            rows = body.split("<tr>")[1:]
+            self.assertEqual(len(rows), (count + 1) // 2)
+            self.assertEqual([row.count("<img ") for row in rows],
+                             [2] * (count // 2) + [1] * (count % 2))
+            self.assertEqual(body.count(".osk"), count)
+
+    def test_legacy_digit_bearings_and_density(self):
+        # Same artwork at SD and HD, with an intentional 5 px left and 5 px
+        # lower offset. 20x40 source pixels should be 16x32 in the preview.
+        for n, density, suffix in [(1, 1, ""), (2, 2, "@2x")]:
+            tile = Image.new("RGBA", (178*density, 178*density))
+            tile.paste("white", tuple(i*density for i in (74, 74, 94, 114)))
+            tile.save(self.skin / f"default-{n}{suffix}.png")
+        path = self.repo / "preview.png"
+        rel.render(self.plan(), path)
+        with Image.open(path) as image:
+            for x, y in ((166, 142), (422, 53)):
+                patch = image.crop((x-30, y-30, x+30, y+30)).convert("L")
+                bounds = patch.point(lambda v: 255 if v > 128 else 0).getbbox()
+                self.assertEqual(bounds, (18, 18, 34, 50))
+
+    def test_legacy_scale_with_custom_font_and_overlay(self):
+        self.put("skin.ini", "[Fonts]\nHitCirclePrefix: digits/num")
+        self.put("digits/num-1.png")
+        Image.new("RGB", (10, 20), "white").save(self.skin / "digits/num-1.png")
+        Image.new("RGB", (150, 150), "red").save(self.skin / "hitcircle.png")
+        Image.new("RGB", (4, 4), "blue").save(self.skin / "hitcircleoverlay@2x.png")
+        path = self.repo / "preview.png"
+        rel.render(self.plan(), path)
+        with Image.open(path) as image:
+            self.assertGreater(image.getpixel((166, 142))[2], 200)
+            self.assertGreater(image.getpixel((166, 136))[1], 200)
+            self.assertLess(image.getpixel((166, 132))[1], 20)
+            self.assertGreater(image.getpixel((235, 142))[0], 200)
+
+    def test_preview_uses_skin(self):
+        self.put("skin.ini", "[General]\nName: Different\n[Colours]\nCombo1: 25,100,150")
+        for name, colour in [("cursor@2x.png", "yellow"), ("hitcircle.png", "white")]:
+            Image.new("RGB", (96, 96), colour).save(self.skin / name)
+        path = self.repo / "preview.png"
+        rel.render(self.plan(), path)
+        with Image.open(path) as image:
+            self.assertEqual(image.getpixel((110, 105)), (255, 255, 0))
+            self.assertEqual(image.getpixel((140, 142)), (25, 100, 150))
+            self.assertIsNotNone(image.crop((0, 0, 300, 45)).getbbox())
+
     def test_verified_draft(self):
         path = self.repo / "skin.osk"
         rel.pack(path, self.plan().main)
-        asset = {"state": "uploaded", "size": path.stat().st_size,
-                 "digest": "sha256:" + rel.checksum(path)}
-        with patch.object(rel, "run") as run, patch.object(rel, "assets", return_value={path.name: asset}):
-            rel.publish("tag", "head", "notes", [path])
+        preview = path.with_suffix(".png")
+        rel.render(self.plan(), preview)
+        uploaded = {p.name: {"state": "uploaded", "size": p.stat().st_size,
+                            "digest": "sha256:" + rel.checksum(p)} for p in (path, preview)}
+        with patch.object(rel, "run") as run, patch.object(rel, "assets", return_value=uploaded):
+            rel.publish("tag", "head", "notes", [path, preview])
             run.assert_called_with("gh", "release", "edit", "tag", "--draft=false", "--latest")
 
     def test_bad_upload_stays_draft(self):
@@ -253,5 +313,5 @@ StageBottom: bar
         rel.pack(path, self.plan().main)
         with patch.object(rel, "run") as run, patch.object(rel, "assets", return_value={}):
             with self.assertRaises(ValueError):
-                rel.publish("tag", "head", "notes", [path])
+                rel.publish("tag", "head", "notes", [path, path.with_suffix(".png")])
         self.assertFalse(any("edit" in call.args for call in run.call_args_list))

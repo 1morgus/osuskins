@@ -5,18 +5,18 @@ import os
 import re
 import subprocess
 import tempfile
-import unicodedata
 import zipfile
 import zlib
 from datetime import datetime, timezone
 from pathlib import Path
 
 from organize_skins import HERE, analyze, folders
+from generate_previews import cards, render, slug
 
 REPO = HERE.parent
 API = "repos/{owner}/{repo}"
 BUILD = ["scripts/release.py", "scripts/organize_skins.py", "scripts/elements.json",
-         ".github/workflows/release.yml", ".gitattributes"]
+         ".gitattributes"]
 
 
 def run(*args):
@@ -53,12 +53,6 @@ def changes(old, new):
         "Unchanged": {n for n in common if old[n] == new[n]},
         "Removed": old.keys() - new.keys(),
     }
-
-
-def slug(name):
-    ascii_name = unicodedata.normalize("NFKD", name).encode("ascii", "ignore").decode()
-    base = re.sub("[^A-Za-z0-9]+", "-", ascii_name).strip("-")[:80] or "skin"
-    return base + "-" + hashlib.sha256(name.encode()).hexdigest()[:16]
 
 
 def digest(stream):
@@ -98,7 +92,7 @@ def pack(path, members):
     if valid(path, members):
         print(f"Reused {path.name}")
         return False
-    with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as archive:
+    with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED, compresslevel=1) as archive:
         for name, source in sorted(members.items()):
             archive.write(source, name)
     if not valid(path, members):
@@ -124,9 +118,7 @@ def label(name):
 
 def notes(tag, groups, links):
     url = f"https://github.com/{os.environ['GITHUB_REPOSITORY']}/releases/download/{tag}"
-    lines = ["## Downloads", ""]
-    for name, filename in sorted(links.items()):
-        lines.append(f"- [{label(name)}]({url}/{filename})")
+    lines = ["## Downloads", "", cards(url, links)]
     lines += ["", "## Changes", ""]
     for title, names in groups.items():
         lines.append(f"- **{title} ({len(names)})** " + (", ".join(map(label, sorted(names))) or "—"))
@@ -134,8 +126,10 @@ def notes(tag, groups, links):
 
 
 def publish(tag, head, body, paths):
-    if not paths or not all(p.suffix == ".osk" for p in paths):
-        raise ValueError("Only .osk assets can be published")
+    skins = {p for p in paths if p.suffix == ".osk"}
+    expected = skins | {p.with_suffix(".png") for p in skins}
+    if not skins or set(paths) != expected or len(paths) != len(expected):
+        raise ValueError("Every skin requires one .osk and one .png preview")
     note_file = paths[0].parent / "notes.md"
     note_file.write_text(body, encoding="utf-8")
     run("gh", "release", "create", tag, "--draft", "--target", head,
@@ -167,17 +161,24 @@ def main():
     if set(new) != {root.name for root in roots}:
         raise ValueError("Skin folders differ from the checked-out commit")
     old, cache, changed = {}, {}, set()
+    refresh = False
     last = previous()
     force = os.getenv("REBUILD") == "true"
     if last:
         ref = "refs/tags/" + last
         old = tree(ref)
-        force = force or bool(run("git", "diff", "--name-only", ref, head, "--", *BUILD))
+        changed = set(run("git", "diff", "--no-renames", "--name-only", "-z",
+                          ref, head, "--", "skins/", "scripts/", ".gitattributes").split("\0"))
+        force = force or not changed.isdisjoint(BUILD)
         if not force:
-            changed = set(run("git", "diff", "--no-renames", "--name-only", "-z",
-                              ref, head, "--", "skins/").split("\0"))
+            refresh = not changed.isdisjoint({"scripts/generate_previews.py", "scripts/requirements.txt"})
             release_id = run("gh", "release", "view", last, "--json", "databaseId", "--jq", ".databaseId")
             cache = assets(release_id)
+            if (os.getenv("GITHUB_EVENT_NAME") == "push" and not refresh
+                    and old == new and "scripts/overrides.json" not in changed
+                    and all(slug(n) + ext in cache for n in new for ext in (".osk", ".png"))):
+                print("Published skin sources are unchanged.")
+                return
     groups = changes(old, new)
     stamp = datetime.now(timezone.utc).strftime("%Y%m%d")
     tag = f"skins-{stamp}-{os.environ['GITHUB_RUN_NUMBER']}-{os.environ['GITHUB_RUN_ATTEMPT']}"
@@ -198,9 +199,14 @@ def main():
                 groups["Unchanged"].add(name)
             paths.append(path)
             links[name] = path.name
-        if not rebuilt and not groups["Removed"]:
+            refresh |= path.with_suffix(".png").name not in cache
+        if not rebuilt and not groups["Removed"] and not refresh:
             print("No changes to published skins.")
             return
+        for plan in plans:
+            preview = (Path(work) / links[plan.root.name]).with_suffix(".png")
+            render(plan, preview)
+            paths.append(preview)
         publish(tag, head, notes(tag, groups, links), paths)
 
 

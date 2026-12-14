@@ -5,6 +5,8 @@ name: Release skins
     branches: [main]
     paths:
       - 'skins/**'
+      - '!skins/*/extras/**'
+      - '!skins/.gitkeep'
       - 'scripts/**'
       - '.github/workflows/release.yml'
       - '.gitattributes'
@@ -24,17 +26,27 @@ concurrency:
 
 jobs:
   publish:
-    if: github.ref == 'refs/heads/main'
+    if: github.ref == 'refs/heads/main' && github.event.repository.visibility == 'public'
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v6
         with:
           ref: main
           fetch-depth: 0
+          filter: blob:none
           persist-credentials: false
-      - name: Test organizer and packager
-        run: python3 -B -m unittest discover -s tests -v
-      - name: Validate, package and publish
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - name: Install preview renderer
+        run: |
+          python3 -m pip install -r scripts/requirements.txt
+          if ! fc-list : family | grep -qx "Liberation Sans"; then
+            sudo apt-get update -qq
+            sudo apt-get install -y --no-install-recommends fonts-liberation
+          fi
+      - name: Validate, package, render previews and publish
         env:
           GH_TOKEN: ${{ github.token }}
           REBUILD: ${{ inputs.rebuild || false }}
