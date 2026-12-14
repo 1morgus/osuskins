@@ -1,0 +1,41 @@
+name: Release skins
+
+'on':
+  push:
+    branches: [main]
+    paths:
+      - 'skins/**'
+      - 'scripts/**'
+      - '.github/workflows/release.yml'
+      - '.gitattributes'
+  workflow_dispatch:
+    inputs:
+      rebuild:
+        description: Rebuild all archives
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-skins
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: main
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Test organizer and packager
+        run: python3 -B -m unittest discover -s tests -v
+      - name: Validate, package and publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REBUILD: ${{ inputs.rebuild || false }}
+        run: python3 -B scripts/release.py

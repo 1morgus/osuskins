@@ -1,0 +1,6 @@
+*.[oO][sS][kK]
+__pycache__/
+*.py[cod]
+.DS_Store
+[Tt]humbs.db
+[Dd]esktop.ini
